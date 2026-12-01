@@ -1,0 +1,11 @@
+{
+  "vocab_size": 320,
+  "d_model": 32,
+  "n_heads": 2,
+  "n_layers": 2,
+  "head_dim": 16,
+  "ffn_hidden": 64,
+  "train_seq_len": 24,
+  "max_seq_len": 2176,
+  "pad_id": 258
+}
