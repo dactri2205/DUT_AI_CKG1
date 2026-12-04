@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Demo sinh văn bản</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #eef3f8; color: #18263a; font: 1rem/1.6 system-ui, sans-serif; }
+    main { max-width: 54rem; margin: 0 auto; padding: 3rem 1.125rem; }
+    h1 { margin: 0; font-size: clamp(2rem, 6vw, 3rem); line-height: 1.15; }
+    h2 { margin: 0; font-size: 1.25rem; }
+    header p { color: #475c73; margin: .7rem 0 1.6rem; }
+    .panel { background: #fff; border: 1px solid #cbd7e4; border-radius: 1rem; padding: 1.25rem; margin-top: 1rem; }
+    .settings { display: grid; grid-template-columns: 2fr 1fr; gap: 1rem; }
+    label { display: block; font-weight: 600; }
+    select, textarea, input[type="number"] { display: block; width: 100%; margin-top: .3rem; padding: .6rem;
+      background: #fff; color: inherit; border: 1px solid #8a9bb0; border-radius: .5rem; font: inherit; }
+    select { appearance: none; padding-right: 2rem; background-image: linear-gradient(45deg, transparent 50%, #18263a 50%),
+      linear-gradient(135deg, #18263a 50%, transparent 50%); background-position: calc(100% - 16px) 50%, calc(100% - 11px) 50%;
+      background-size: 5px 5px; background-repeat: no-repeat; }
+    textarea { resize: vertical; min-height: 7rem; }
+    .prompt-label { margin-top: 1rem; }
+    .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1rem; margin-top: 1rem; }
+    .cache { margin-left: auto; }
+    button { border: 1px solid #8a9bb0; border-radius: .5rem; padding: .5rem .85rem;
+      color: #18263a; background: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+    button[type="submit"] { border-color: #174990; background: #174990; color: #fff; }
+    button:disabled { opacity: .65; cursor: wait; }
+    :focus-visible { outline: 3px solid #2769c8; outline-offset: 2px; }
+    #status { margin: .45rem 0 0; color: #475c73; }
+    #status.error { color: #a31d28; }
+    #output { margin: .65rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+    @media (max-width: 34rem) { main { padding-top: 1.7rem; } .settings { grid-template-columns: 1fr; } .cache { margin-left: 0; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Demo sinh văn bản</h1>
+      <p>Thử mô hình Decoder-only của dự án với một prompt tiếng Anh.</p>
+    </header>
+
+    <form class="panel" id="generation-form">
+      <div class="settings">
+        <label for="model">Mô hình
+          <select id="model" name="model">
+            <option value="base">TinyStories · Viết tiếp truyện</option>
+            <option value="full_sft">Full SFT · Trả lời yêu cầu</option>
+          </select>
+        </label>
+        <label for="max-new-tokens">Số token mới tối đa
+          <input type="number" id="max-new-tokens" name="max-new-tokens" min="1" max="96" value="64" required>
+        </label>
+      </div>
+
+      <label class="prompt-label" for="prompt">Prompt</label>
+      <textarea id="prompt" name="prompt" maxlength="1600" required>Once upon a time, a little rabbit found a key in the garden.</textarea>
+
+      <div class="actions">
+        <button type="submit" id="generate">Sinh văn bản</button>
+        <button type="button" id="example">Dùng prompt mẫu</button>
+        <label class="cache"><input type="checkbox" id="use-cache" checked> Bật KV cache</label>
+      </div>
+    </form>
+
+    <section class="panel" aria-labelledby="result-heading" aria-live="polite">
+      <h2 id="result-heading">Kết quả</h2>
+      <p id="status" role="status">Văn bản mô hình sinh ra sẽ xuất hiện ở đây.</p>
+      <p id="output" lang="en"></p>
+    </section>
+  </main>
+
+  <script>
+    const form = document.querySelector('#generation-form');
+    const model = document.querySelector('#model');
+    const promptInput = document.querySelector('#prompt');
+    const tokenLimit = document.querySelector('#max-new-tokens');
+    const cache = document.querySelector('#use-cache');
+    const generate = document.querySelector('#generate');
+    const status = document.querySelector('#status');
+    const output = document.querySelector('#output');
+    const examples = {
+      base: promptInput.value,
+      full_sft: 'Write a short story about a rabbit who finds a key in the garden.',
+    };
+
+    document.querySelector('#example').addEventListener('click', () => {
+      promptInput.value = examples[model.value];
+      promptInput.focus();
+    });
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const prompt = promptInput.value.trim();
+      if (!prompt) {
+        status.classList.add('error');
+        status.textContent = 'Hãy nhập nội dung prompt.';
+        output.textContent = '';
+        promptInput.focus();
+        return;
+      }
+
+      generate.disabled = true;
+      status.classList.remove('error');
+      status.textContent = 'Đang sinh văn bản. Lần đầu có thể cần thêm thời gian để nạp mô hình.';
+      output.textContent = '';
+      try {
+        const response = await fetch('/generate', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({prompt, model: model.value, max_new_tokens: tokenLimit.valueAsNumber,
+            use_cache: cache.checked}),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error);
+        status.textContent = `${data.tokens} token mới · ${data.elapsed_ms} ms`;
+        output.textContent = data.text || 'Mô hình kết thúc ngay, không có văn bản mới.';
+      } catch (error) {
+        status.classList.add('error');
+        status.textContent = error.message || 'Không thể kết nối với máy chủ demo.';
+      } finally {
+        generate.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
