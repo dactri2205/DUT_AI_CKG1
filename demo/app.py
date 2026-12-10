@@ -18,15 +18,18 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from src.generation import generate
+from src.lora import load_lora_weights
 from src.tokenizer import ByteBPE
 from src.training import load_checkpoint, tokenizer_info
 
 TOKENIZER_PATH = ROOT / 'data/tinystories_full/tokenizer.json'
 BASE_PATH = ROOT / 'checkpoints/tinystories_full_100m_restart/best.pt'
-SFT_PATH = ROOT / 'checkpoints/posttraining_100m/full_sft_best.pt'
+POSTTRAINING_DIR = ROOT / 'checkpoints/posttraining_100m'
+LORA_SFT_PATH = POSTTRAINING_DIR / 'lora_sft_best.pt'
 INDEX_PATH = Path(__file__).with_name('index.html')
-MODELS = ('base', 'full_sft')
-MAX_BODY_BYTES = 16384
+MODELS = ('base', 'full_sft', 'lora_sft', 'dpo')
+MAX_PROMPT_CHARS = 16000
+MAX_BODY_BYTES = 256 * 1024
 
 
 class Demo:
@@ -34,11 +37,14 @@ class Demo:
         self.device = device
         self.lock = Lock()
 
-    @lru_cache(maxsize=len(MODELS))
+    @lru_cache(maxsize=2)
     def load_model(self, variant):
+        checkpoint = None if variant == 'base' else POSTTRAINING_DIR / f'{variant}_best.pt'
         paths = (TOKENIZER_PATH, BASE_PATH)
-        if variant == 'full_sft':
-            paths += (SFT_PATH,)
+        if checkpoint is not None:
+            paths += (checkpoint,)
+        if variant == 'dpo':
+            paths += (LORA_SFT_PATH,)
         for path in paths:
             if not path.is_file():
                 raise FileNotFoundError(f'Thiếu tệp {path.relative_to(ROOT)}.')
@@ -46,14 +52,24 @@ class Demo:
         tokenizer = ByteBPE.load(TOKENIZER_PATH)
         model, base_state = load_checkpoint(BASE_PATH, tokenizer)
         del base_state
-        if variant == 'full_sft':
-            state = torch.load(SFT_PATH, map_location='cpu', weights_only=True)
+        if checkpoint is not None:
+            state = torch.load(checkpoint, map_location='cpu', weights_only=True)
             with BASE_PATH.open('rb') as handle:
                 base_sha256 = hashlib.file_digest(handle, 'sha256').hexdigest()
-            if (state['lora'] is not None or state['base_sha256'] != base_sha256
-                    or state['tokenizer'] != tokenizer_info(tokenizer)):
-                raise RuntimeError('Checkpoint Full SFT không khớp mô hình nền hoặc tokenizer.')
-            model.load_state_dict(state['weights'])
+            lora = state['lora']
+            if (state['experiment'] != variant or state['base_sha256'] != base_sha256
+                    or state['tokenizer'] != tokenizer_info(tokenizer)
+                    or (lora is None) != (variant == 'full_sft')):
+                raise RuntimeError(f'Checkpoint {checkpoint.name} không khớp cấu hình mô hình.')
+            if variant == 'dpo':
+                with LORA_SFT_PATH.open('rb') as handle:
+                    reference_sha256 = hashlib.file_digest(handle, 'sha256').hexdigest()
+                if state['reference_sha256'] != reference_sha256:
+                    raise RuntimeError('Checkpoint DPO không khớp checkpoint LoRA SFT hiện tại.')
+            if lora is None:
+                model.load_state_dict(state['weights'])
+            else:
+                load_lora_weights(model, state['weights'], **lora)
         return model.to(self.device).eval(), tokenizer
 
     def complete(self, payload):
@@ -63,17 +79,17 @@ class Demo:
         variant = payload.get('model')
         max_new_tokens = payload.get('max_new_tokens')
         use_cache = payload.get('use_cache')
-        if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 1600:
-            raise ValueError('Nhập prompt từ 1 đến 1.600 ký tự.')
+        if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_PROMPT_CHARS:
+            raise ValueError('Nhập prompt từ 1 đến 16.000 ký tự.')
         if variant not in MODELS:
             raise ValueError('Mô hình được chọn không hợp lệ.')
-        if type(max_new_tokens) is not int or not 1 <= max_new_tokens <= 96:
-            raise ValueError('Số token mới phải từ 1 đến 96.')
+        if type(max_new_tokens) is not int or max_new_tokens < 1:
+            raise ValueError('Số token mới phải là số nguyên dương.')
         if not isinstance(use_cache, bool):
             raise ValueError('Chọn bật hoặc tắt KV cache.')
 
         prompt = prompt.strip()
-        if variant == 'full_sft':
+        if variant != 'base':
             # Match the instruction format and context window used in posttraining.
             prompt = f'Instruction:\n{prompt}\nResponse:\n'
 
@@ -81,10 +97,15 @@ class Demo:
             model, tokenizer = self.load_model(variant)
             ids = tokenizer.encode(prompt, bos=True)
             context = model.config.max_seq_len
-            if variant == 'full_sft':
+            if variant != 'base':
                 context = min(512, context)
-            if len(ids) + max_new_tokens > context:
-                raise ValueError(f'Prompt và đầu ra vượt {context} token. Hãy rút ngắn prompt.')
+            remaining = context - len(ids)
+            if remaining < 1:
+                raise ValueError(f'Prompt đã dùng {len(ids)}/{context} token. '
+                                 'Hãy rút ngắn prompt để có chỗ sinh văn bản.')
+            if max_new_tokens > remaining:
+                raise ValueError(f'Prompt đã dùng {len(ids)}/{context} token. '
+                                 f'Nhập tối đa {remaining} token mới hoặc rút ngắn prompt.')
             inputs = torch.tensor([ids], dtype=torch.long, device=self.device)
             if self.device.type == 'cuda':
                 torch.cuda.synchronize(self.device)

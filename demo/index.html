@@ -14,6 +14,7 @@
     .panel { background: #fff; border: 1px solid #cbd7e4; border-radius: 1rem; padding: 1.25rem; margin-top: 1rem; }
     .settings { display: grid; grid-template-columns: 2fr 1fr; gap: 1rem; }
     label { display: block; font-weight: 600; }
+    .field-hint { display: block; margin-top: .3rem; color: #475c73; font-size: .875rem; font-weight: 400; }
     select, textarea, input[type="number"] { display: block; width: 100%; margin-top: .3rem; padding: .6rem;
       background: #fff; color: inherit; border: 1px solid #8a9bb0; border-radius: .5rem; font: inherit; }
     select { appearance: none; padding-right: 2rem; background-image: linear-gradient(45deg, transparent 50%, #18263a 50%),
@@ -47,15 +48,19 @@
           <select id="model" name="model">
             <option value="base">TinyStories · Viết tiếp truyện</option>
             <option value="full_sft">Full SFT · Trả lời yêu cầu</option>
+            <option value="lora_sft">LoRA SFT · Trả lời yêu cầu</option>
+            <option value="dpo">DPO · Trả lời yêu cầu</option>
           </select>
         </label>
         <label for="max-new-tokens">Số token mới tối đa
-          <input type="number" id="max-new-tokens" name="max-new-tokens" min="1" max="96" value="64" required>
+          <input type="number" id="max-new-tokens" name="max-new-tokens" min="1" value="64"
+                 aria-describedby="token-hint" required>
+          <span class="field-hint" id="token-hint">Tối đa bằng số token còn lại sau khi tính prompt.</span>
         </label>
       </div>
 
       <label class="prompt-label" for="prompt">Prompt</label>
-      <textarea id="prompt" name="prompt" maxlength="1600" required>Once upon a time, a little rabbit found a key in the garden.</textarea>
+      <textarea id="prompt" name="prompt" maxlength="16000" required>Once upon a time, a little rabbit found a key in the garden.</textarea>
 
       <div class="actions">
         <button type="submit" id="generate">Sinh văn bản</button>
@@ -80,13 +85,11 @@
     const generate = document.querySelector('#generate');
     const status = document.querySelector('#status');
     const output = document.querySelector('#output');
-    const examples = {
-      base: promptInput.value,
-      full_sft: 'Write a short story about a rabbit who finds a key in the garden.',
-    };
+    const baseExample = promptInput.value;
+    const instructionExample = 'Write a short story about a rabbit who finds a key in the garden.';
 
     document.querySelector('#example').addEventListener('click', () => {
-      promptInput.value = examples[model.value];
+      promptInput.value = model.value === 'base' ? baseExample : instructionExample;
       promptInput.focus();
     });
 
